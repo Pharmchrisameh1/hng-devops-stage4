@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+
+import argparse
+import yaml
+import os
+import subprocess
+import socket
+from jinja2 import Environment, FileSystemLoader
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MANIFEST_FILE = os.path.join(BASE_DIR, "manifest.yaml")
+GENERATED_DIR = os.path.join(BASE_DIR, "generated")
+TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
+
+
+def load_manifest():
+    with open(MANIFEST_FILE, "r") as f:
+        return yaml.safe_load(f)
+
+
+def generate_files():
+    manifest = load_manifest()
+
+    env = Environment(loader=FileSystemLoader(TEMPLATES_DIR))
+
+    nginx_template = env.get_template("nginx.conf.j2")
+    compose_template = env.get_template("docker-compose.yml.j2")
+
+    nginx_output = nginx_template.render(
+        nginx_port=manifest["nginx"]["port"],
+        service_port=manifest["services"]["port"],
+        proxy_timeout=manifest["nginx"]["proxy_timeout"],
+        contact=manifest["nginx"]["contact"]
+    )
+
+    compose_output = compose_template.render(
+        service_image=manifest["services"]["image"],
+        nginx_image=manifest["nginx"]["image"],
+        service_port=manifest["services"]["port"],
+        nginx_port=manifest["nginx"]["port"],
+        mode=manifest["services"]["mode"],
+        version=manifest["services"]["version"],
+        network_name=manifest["network"]["name"],
+        driver_type=manifest["network"]["driver_type"]
+    )
+
+    os.makedirs(GENERATED_DIR, exist_ok=True)
+
+    with open(os.path.join(GENERATED_DIR, "nginx.conf"), "w") as f:
+        f.write(nginx_output)
+
+    with open(os.path.join(GENERATED_DIR, "docker-compose.yml"), "w") as f:
+        f.write(compose_output)
+
+    print("Generated nginx.conf and docker-compose.yml")
+
+
+def validate():
+    print("Running validations...")
+
+    if not os.path.exists(MANIFEST_FILE):
+        print("FAIL: manifest.yaml missing")
+        exit(1)
+
+    print("PASS: manifest.yaml exists")
+
+    try:
+        manifest = load_manifest()
+        print("PASS: manifest.yaml valid YAML")
+    except Exception:
+        print("FAIL: invalid YAML")
+        exit(1)
+
+    required = ["services", "nginx", "network"]
+
+    for item in required:
+        if item not in manifest:
+            print(f"FAIL: missing {item}")
+            exit(1)
+
+    print("PASS: required fields exist")
+
+    image = manifest["services"]["image"]
+
+    result = subprocess.run(
+        ["docker", "images", "-q", image],
+        capture_output=True,
+        text=True
+    )
+
+    if not result.stdout.strip():
+        print(f"FAIL: Docker image {image} missing")
+        exit(1)
+
+        print("PASS: Docker image exists")
+
+    port = manifest["nginx"]["port"]
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+    try:
+        s.bind(("0.0.0.0", port))
+        s.close()
+        print("PASS: nginx port available")
+    except OSError:
+        print("FAIL: nginx port already in use")
+        exit(1)
+
+    generate_files()
+
+    print("PASS: nginx.conf generated")

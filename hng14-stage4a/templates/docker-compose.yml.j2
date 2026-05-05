@@ -1,0 +1,44 @@
+services:
+  app:
+    image: {{ service_image }}
+
+    environment:
+      MODE: {{ mode }}
+      APP_VERSION: {{ version }}
+      APP_PORT: {{ service_port }}
+
+    restart: always
+
+    networks:
+      - {{ network_name }}
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/healthz"]
+      interval: 10s
+      retries: 5
+
+    user: "1000:1000"
+
+    cap_drop:
+      - ALL
+
+  nginx:
+    image: {{ nginx_image }}
+
+    ports:
+      - "{{ nginx_port }}:{{ nginx_port }}"
+
+    volumes:
+      - ./generated/nginx.conf:/etc/nginx/nginx.conf
+
+    depends_on:
+      - app
+
+    restart: always
+
+    networks:
+      - {{ network_name }}
+
+networks:
+  {{ network_name }}:
+    driver: {{ driver_type }}

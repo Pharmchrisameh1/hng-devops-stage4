@@ -1,0 +1,27 @@
+events {}
+
+http {
+    access_log /var/log/nginx/access.log;
+
+    server {
+        listen {{ nginx_port }};
+
+        location / {
+            proxy_pass http://app:{{ service_port }};
+            proxy_set_header X-Mode $upstream_http_x_mode;
+
+            proxy_connect_timeout {{ proxy_timeout }};
+            proxy_read_timeout {{ proxy_timeout }};
+
+            add_header X-Deployed-By swiftdeploy;
+        }
+
+        error_page 502 503 504 /error.json;
+
+        location = /error.json {
+            default_type application/json;
+
+            return 503 '{"error":"service unavailable","code":503,"service":"swiftdeploy","contact":"{{ contact }}"}';
+        }
+    }
+}
