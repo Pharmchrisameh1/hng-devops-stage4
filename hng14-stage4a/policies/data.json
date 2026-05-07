@@ -1,0 +1,8 @@
+{
+  "thresholds": {
+    "disk_free_gb": 10,
+    "cpu_load": 2.0,
+    "error_rate": 0.01,
+    "p99_latency_ms": 500
+  }
+}

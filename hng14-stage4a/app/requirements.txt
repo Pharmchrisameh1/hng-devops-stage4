@@ -1,2 +1,5 @@
 flask
 gunicorn
+prometheus_client
+requests
+psutil

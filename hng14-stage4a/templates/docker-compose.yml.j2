@@ -42,3 +42,16 @@ services:
 networks:
   {{ network_name }}:
     driver: {{ driver_type }}
+  opa:
+    image: openpolicyagent/opa:latest
+
+    command:
+      - "run"
+      - "--server"
+      - "/policies"
+
+    volumes:
+      - ./policies:/policies
+
+    networks:
+      - {{ network_name }}

@@ -1,81 +1,111 @@
 #!/usr/bin/env python3
 
-import argparse
-import yaml
 import os
-import subprocess
+import sys
+import json
+import time
 import socket
+import requests
+import psutil
+import subprocess
+import yaml
+
 from jinja2 import Environment, FileSystemLoader
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MANIFEST_FILE = os.path.join(BASE_DIR, "manifest.yaml")
+
+TEMPLATE_DIR = os.path.join(BASE_DIR, "templates")
+
 GENERATED_DIR = os.path.join(BASE_DIR, "generated")
-TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
+
+MANIFEST_FILE = os.path.join(BASE_DIR, "manifest.yaml")
 
 
 def load_manifest():
-    with open(MANIFEST_FILE, "r") as f:
+
+    with open(MANIFEST_FILE) as f:
         return yaml.safe_load(f)
 
 
 def generate_files():
+
     manifest = load_manifest()
 
-    env = Environment(loader=FileSystemLoader(TEMPLATES_DIR))
+    env = Environment(
+        loader=FileSystemLoader(TEMPLATE_DIR)
+    )
 
-    nginx_template = env.get_template("nginx.conf.j2")
-    compose_template = env.get_template("docker-compose.yml.j2")
+    nginx_template = env.get_template(
+        "nginx.conf.j2"
+    )
+
+    compose_template = env.get_template(
+        "docker-compose.yml.j2"
+    )
 
     nginx_output = nginx_template.render(
-        nginx_port=manifest["nginx"]["port"],
-        service_port=manifest["services"]["port"],
-        proxy_timeout=manifest["nginx"]["proxy_timeout"],
-        contact=manifest["nginx"]["contact"]
+        nginx_port=manifest["nginx"]["port"]
     )
 
     compose_output = compose_template.render(
         service_image=manifest["services"]["image"],
-        nginx_image=manifest["nginx"]["image"],
         service_port=manifest["services"]["port"],
-        nginx_port=manifest["nginx"]["port"],
-        mode=manifest["services"]["mode"],
-        version=manifest["services"]["version"],
-        network_name=manifest["network"]["name"],
-        driver_type=manifest["network"]["driver_type"]
+        network_name=manifest["network"]["name"]
     )
 
     os.makedirs(GENERATED_DIR, exist_ok=True)
 
-    with open(os.path.join(GENERATED_DIR, "nginx.conf"), "w") as f:
+    with open(
+        os.path.join(GENERATED_DIR, "nginx.conf"),
+        "w"
+    ) as f:
         f.write(nginx_output)
 
-    with open(os.path.join(GENERATED_DIR, "docker-compose.yml"), "w") as f:
+    with open(
+        os.path.join(GENERATED_DIR, "docker-compose.yml"),
+        "w"
+    ) as f:
         f.write(compose_output)
 
     print("Generated nginx.conf and docker-compose.yml")
 
 
 def validate():
+
     print("Running validations...")
 
     if not os.path.exists(MANIFEST_FILE):
+
         print("FAIL: manifest.yaml missing")
+
         exit(1)
 
     print("PASS: manifest.yaml exists")
 
     try:
+
         manifest = load_manifest()
+
         print("PASS: manifest.yaml valid YAML")
-    except Exception:
-        print("FAIL: invalid YAML")
+
+    except Exception as e:
+
+        print("FAIL:", e)
+
         exit(1)
 
-    required = ["services", "nginx", "network"]
+    required = [
+        "services",
+        "nginx",
+        "network"
+    ]
 
-    for item in required:
-        if item not in manifest:
-            print(f"FAIL: missing {item}")
+    for field in required:
+
+        if field not in manifest:
+
+            print(f"FAIL: missing {field}")
+
             exit(1)
 
     print("PASS: required fields exist")
@@ -89,23 +119,207 @@ def validate():
     )
 
     if not result.stdout.strip():
+
         print(f"FAIL: Docker image {image} missing")
+
         exit(1)
 
-        print("PASS: Docker image exists")
+    print("PASS: Docker image exists")
 
     port = manifest["nginx"]["port"]
 
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
     try:
+
         s.bind(("0.0.0.0", port))
+
         s.close()
+
         print("PASS: nginx port available")
+
     except OSError:
+
         print("FAIL: nginx port already in use")
+
         exit(1)
 
     generate_files()
 
     print("PASS: nginx.conf generated")
+
+
+def query_opa(policy, payload):
+
+    try:
+
+        response = requests.post(
+            f"http://localhost:8181/v1/data/{policy}",
+            json={"input": payload},
+            timeout=5
+        )
+
+        return response.json()
+
+    except requests.exceptions.ConnectionError:
+
+        return {
+            "allow": False,
+            "message": "OPA unavailable"
+        }
+
+
+def pre_deploy():
+
+    disk = psutil.disk_usage("/").free / (1024**3)
+
+    cpu = psutil.getloadavg()[0]
+
+    payload = {
+        "disk_free_gb": disk,
+        "cpu_load": cpu
+    }
+
+    result = query_opa("infra", payload)
+
+    print(result)
+
+    if not result.get("allow", False):
+
+        print("Deployment blocked")
+
+        exit(1)
+
+
+def scrape_metrics():
+
+    response = requests.get(
+        "http://localhost:8080/metrics"
+    )
+
+    return response.text
+
+
+def append_history(entry):
+
+    with open("history.jsonl", "a") as f:
+
+        f.write(json.dumps(entry) + "\n")
+
+
+def status():
+
+    while True:
+
+        metrics = scrape_metrics()
+
+        print("=" * 50)
+
+        print(metrics[:1000])
+
+        append_history({
+            "timestamp": time.time(),
+            "metrics": metrics[:500]
+        })
+
+        time.sleep(5)
+
+
+def audit():
+
+    if not os.path.exists("history.jsonl"):
+
+        print("history.jsonl missing")
+
+        return
+
+    with open("history.jsonl") as f:
+
+        lines = f.readlines()
+
+    report = "# Audit Report\n\n"
+
+    report += "| Timestamp | Event |\n"
+
+    report += "|---|---|\n"
+
+    for line in lines:
+
+        data = json.loads(line)
+
+        report += f"| {data['timestamp']} | Metrics Captured |\n"
+
+    with open("audit_report.md", "w") as f:
+
+        f.write(report)
+
+    print("audit_report.md generated")
+
+
+def deploy():
+
+    validate()
+
+    subprocess.run([
+        "docker-compose",
+        "-f",
+        "generated/docker-compose.yml",
+        "up",
+        "-d"
+    ])
+
+    print("Deployment complete")
+
+
+def teardown():
+
+    subprocess.run([
+        "docker-compose",
+        "-f",
+        "generated/docker-compose.yml",
+        "down"
+    ])
+
+    print("Teardown complete")
+
+
+if __name__ == "__main__":
+
+    if len(sys.argv) < 2:
+
+        print(
+            "Usage: ./swiftdeploy "
+            "[init|validate|deploy|status|audit|teardown]"
+        )
+
+        exit(1)
+
+    command = sys.argv[1]
+
+    if command == "init":
+
+        generate_files()
+
+    elif command == "validate":
+
+        validate()
+
+    elif command == "deploy":
+
+        deploy()
+
+    elif command == "status":
+
+        status()
+
+    elif command == "audit":
+
+        audit()
+
+    elif command == "teardown":
+
+        teardown()
+
+    else:
+
+        print("Unknown command")
